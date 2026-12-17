@@ -1,0 +1,81 @@
+# Keep the `meng` carry branch = upstream master + the `datalad reset` stack.
+#
+# Lives at .github/workflows/sync-carry.yml on the fork's `meng` branch, which
+# must be the fork's DEFAULT branch (scheduled workflows only run from there).
+#
+# Weekly: merge upstream master (plus its release tags, which versioneer
+# needs for a sane version string) into `meng`, run the reset tests on the
+# merged result, and push only if they pass.  A conflict or a red test fails
+# the run and pushes nothing, so whatever installs from `meng` keeps getting
+# the last good state.
+name: Sync carry branch with upstream
+
+on:
+  schedule:
+    - cron: '0 3 * * 1'   # Mondays 03:00 UTC; set it before your weekly update
+  workflow_dispatch:       # "Run workflow" button for manual syncs
+
+concurrency:
+  group: sync-carry
+  cancel-in-progress: false
+
+jobs:
+  sync:
+    # Never run on upstream, should this file ever travel there.
+    if: github.repository == 'just-meng/datalad'
+    runs-on: ubuntu-latest
+    env:
+      CARRY: meng
+      UPSTREAM_URL: https://github.com/datalad/datalad.git
+      UPSTREAM_BRANCH: master
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: meng
+          fetch-depth: 0
+          # A PAT, not GITHUB_TOKEN: GITHUB_TOKEN may not push commits that
+          # touch .github/workflows/, and upstream merges regularly do.
+          token: ${{ secrets.CARRY_PUSH_TOKEN }}
+
+      - name: Merge upstream
+        id: merge
+        run: |
+          git config user.name  "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git remote add upstream "$UPSTREAM_URL"
+          git fetch --no-tags upstream \
+            "+refs/heads/$UPSTREAM_BRANCH:refs/remotes/upstream/$UPSTREAM_BRANCH" \
+            "+refs/tags/*:refs/tags/*"
+          before=$(git rev-parse HEAD)
+          if ! git merge --no-edit "upstream/$UPSTREAM_BRANCH"; then
+            echo "::error::Upstream merge conflicts; resolve by hand. Conflicted files:"
+            git diff --name-only --diff-filter=U
+            exit 1
+          fi
+          if [ "$(git rev-parse HEAD)" = "$before" ]; then
+            echo "changed=false" >> "$GITHUB_OUTPUT"
+          else
+            echo "changed=true"  >> "$GITHUB_OUTPUT"
+          fi
+          git describe --tags   # the version datalad will report
+
+      - uses: actions/setup-python@v5
+        if: steps.merge.outputs.changed == 'true'
+        with:
+          python-version: '3.12'
+
+      - name: Test the merged result
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          pip install git-annex          # same wheel upstream CI uses
+          pip install -r requirements-devel.txt
+          git config --global user.name  "Test"
+          git config --global user.email "test@github.land"
+          python -m pytest -q datalad/distribution/tests/test_reset.py \
+                              datalad/distribution/tests/test_update.py
+
+      - name: Push
+        if: steps.merge.outputs.changed == 'true'
+        run: |
+          git push origin "HEAD:$CARRY"
+          git push origin --tags
