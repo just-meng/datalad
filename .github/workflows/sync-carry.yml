@@ -59,6 +59,12 @@ jobs:
           fi
           git describe --tags   # the version datalad will report
 
+      # Unconditional: the fork may lack upstream tags even when there is
+      # nothing new to merge, and without them versioneer reports a stale
+      # version.
+      - name: Push upstream tags
+        run: git push origin --tags
+
       - uses: actions/setup-python@v5
         if: steps.merge.outputs.changed == 'true'
         with:
@@ -74,8 +80,6 @@ jobs:
           python -m pytest -q datalad/distribution/tests/test_reset.py \
                               datalad/distribution/tests/test_update.py
 
-      - name: Push
+      - name: Push carry branch
         if: steps.merge.outputs.changed == 'true'
-        run: |
-          git push origin "HEAD:$CARRY"
-          git push origin --tags
+        run: git push origin "HEAD:$CARRY"
